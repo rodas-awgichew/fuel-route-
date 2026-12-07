@@ -21,6 +21,9 @@ from stations.models import Place, Station
 US_STATES = set("AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH "
                 "NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split())
 
+FIPS_TO_USPS = dict(zip(
+    "01 02 04 05 06 08 09 10 11 12 13 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 44 45 46 47 48 49 50 51 53 54 55 56".split(),
+    "AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY".split()))
 
 class Command(BaseCommand):
     help = "Load, deduplicate and geocode the OPIS fuel price CSV into PostGIS."
@@ -45,22 +48,27 @@ class Command(BaseCommand):
                 text = z.read(name).decode("utf-8-sig", errors="replace")
         else:
             text = p.read_text(encoding="utf-8-sig", errors="replace")
-        reader = csv.DictReader(io.StringIO(text), delimiter="\t")
+
+        header = text.splitlines()[0]
+        delimiter = max(["\t", "|", ","], key=header.count)       # Census changed formats between years
+        reader = csv.DictReader(io.StringIO(text), delimiter=delimiter)
         reader.fieldnames = [f.strip() for f in reader.fieldnames]
-        needed = {"USPS", "NAME", "INTPTLAT", "INTPTLONG"}
-        if not needed <= set(reader.fieldnames):
-            raise CommandError(f"Unexpected gazetteer columns {reader.fieldnames}; need {sorted(needed)}")
+        cols = set(reader.fieldnames)
+        if not {"NAME", "INTPTLAT", "INTPTLONG"} <= cols or not ({"USPS", "GEOID"} & cols):
+            raise CommandError(
+                f"This doesn't look like the Census *Places* file. Columns found: {reader.fieldnames}. "
+                "Need NAME, INTPTLAT, INTPTLONG and USPS (or GEOID).")
 
         places = {}
         for row in reader:
-            row = {k: (v or "").strip() for k, v in row.items()}
-            state = row["USPS"]
+            row = {k: (v or "").strip() for k, v in row.items() if k}
+            state = row.get("USPS") or FIPS_TO_USPS.get(row.get("GEOID", "")[:2], "")
             if state not in US_STATES:
                 continue
             key = (normalize_place_name(row["NAME"], strip_suffix=True), state)
             is_cdp = row["NAME"].lower().endswith(" cdp")
             area = float(row.get("ALAND_SQMI") or 0)
-            rank = (not is_cdp, area)                      # prefer incorporated places, then bigger ones
+            rank = (not is_cdp, area)                    
             if key not in places or rank > places[key][0]:
                 places[key] = (rank, row["NAME"], float(row["INTPTLAT"]), float(row["INTPTLONG"]))
         return places
@@ -69,8 +77,11 @@ class Command(BaseCommand):
         groups = defaultdict(list)
         skipped_non_us = 0
         with open(path, newline="", encoding="utf-8-sig") as fh:
-            for row in csv.DictReader(fh):
-                if row["State"].strip().upper() not in US_STATES:
+            reader = csv.DictReader(fh)
+            reader.fieldnames = [f.strip() for f in reader.fieldnames]
+            for row in reader:
+                row = {k.strip(): (v or "").strip() for k, v in row.items() if k}
+                if row["State"].upper() not in US_STATES:
                     skipped_non_us += 1
                     continue
                 groups[int(row["OPIS Truckstop ID"])].append(row)
