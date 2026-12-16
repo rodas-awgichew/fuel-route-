@@ -58,9 +58,3 @@ Open the planned route in a map:
 ```text
 http://localhost:8000/api/route/map/?start=Los%20Angeles%2C%20CA&finish=Phoenix%2C%20AZ
 ```
-## Tests
-Tests require PostgreSQL/PostGIS:
-```bash
-cd fuelroute
-python manage.py test trips.tests
-```
